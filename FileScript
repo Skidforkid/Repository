@@ -1,0 +1,1450 @@
+--тут вставь скрипт
+-- // Orbital Nexus v15.5 // --
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+local LocalPlayer = Players.LocalPlayer
+
+-- Настройки
+local Settings = {
+    Enabled = false,
+    SoulCount = 8,
+    SoulColor = Color3.fromRGB(255, 255, 0),
+    RainbowSouls = false,
+    RainbowGUI = false,
+    SoulsEnabled = true,
+    SoulTransparency = 0.3,
+    SoulMaterial = Enum.Material.Neon,
+    ToggleKey = Enum.KeyCode.F,
+    Speed = 5,
+    Radius = 4,
+    Height = 1,
+    Mode = "Legit-Lerp",
+    Axis = "Y",
+    DistanceMode = "Nearest",
+    NoFriendDamage = true,
+    Platform = "Auto",
+    
+    -- AIMLOCK (вместо аимбота)
+    AimlockEnabled = false, -- просто вкл/выкл прицеливания на цель орбиты
+    EspEnabled = false,
+    EspBox = true,
+    EspName = true,
+    EspHealth = true,
+    EspDistance = true,
+    EspColor = Color3.fromRGB(255, 255, 255),
+    EspTeamColor = true
+}
+
+-- Френдлист
+local FriendList = {}
+
+-- Переменные
+local Souls = {}
+local CurrentTarget = nil
+local Gui = nil
+local MobileGUI = nil
+local MobileOrbitBtn = nil
+local WaitingForBind = false
+local Dragging = false
+local MobileDragging = false
+local OrbitBtnDragging = false
+local DragOffset = Vector2.new(0,0)
+local MobileDragOffset = Vector2.new(0,0)
+local OrbitBtnDragOffset = Vector2.new(0,0)
+local OrbitConnection = nil
+local CurrentTab = "Combat"
+local EspBoxes = {}
+local EspLabels = {}
+
+-- Проверка платформы
+local IsMobile = UserInputService.TouchEnabled
+
+-- Проверка жив ли игрок
+local function IsAlive(player)
+    return player and player.Character and player.Character:FindFirstChild("HumanoidRootPart")
+end
+
+-- Проверка находится ли игрок в френдлисте
+local function IsFriend(player)
+    return FriendList[player.Name] == true
+end
+
+-- ESP функции
+local function UpdateEsp()
+    if not Settings.EspEnabled then
+        for _, box in pairs(EspBoxes) do
+            box:Destroy()
+        end
+        for _, label in pairs(EspLabels) do
+            label:Destroy()
+        end
+        EspBoxes = {}
+        EspLabels = {}
+        return
+    end
+    
+    local camera = workspace.CurrentCamera
+    if not camera then return end
+    
+    for _, player in ipairs(Players:GetPlayers()) do
+        if player ~= LocalPlayer and IsAlive(player) then
+            local character = player.Character
+            local hrp = character:FindFirstChild("HumanoidRootPart")
+            local humanoid = character:FindFirstChildOfClass("Humanoid")
+            
+            if hrp then
+                local screenPos, onScreen = camera:WorldToViewportPoint(hrp.Position)
+                
+                if onScreen then
+                    -- Box ESP
+                    if Settings.EspBox then
+                        if not EspBoxes[player] then
+                            local box = Instance.new("Frame")
+                            box.Name = "ESPBox_" .. player.Name
+                            box.Size = UDim2.new(0, 50, 0, 80)
+                            box.BackgroundTransparency = 0.7
+                            box.BorderSizePixel = 2
+                            box.ZIndex = 10
+                            box.Parent = camera
+                            EspBoxes[player] = box
+                        end
+                        
+                        local box = EspBoxes[player]
+                        box.Position = UDim2.new(0, screenPos.X - 25, 0, screenPos.Y - 40)
+                        box.Visible = true
+                        
+                        if Settings.EspTeamColor then
+                            box.BorderColor3 = player.TeamColor.Color
+                        else
+                            box.BorderColor3 = Settings.EspColor
+                        end
+                    end
+                    
+                    -- Info ESP
+                    local infoText = ""
+                    if Settings.EspName then
+                        infoText = player.Name .. "\n"
+                    end
+                    if Settings.EspHealth and humanoid then
+                        infoText = infoText .. "HP: " .. math.floor(humanoid.Health) .. "/" .. math.floor(humanoid.MaxHealth) .. "\n"
+                    end
+                    if Settings.EspDistance then
+                        local distance = (hrp.Position - camera.CFrame.Position).Magnitude
+                        infoText = infoText .. math.floor(distance) .. " studs"
+                    end
+                    
+                    if infoText ~= "" then
+                        if not EspLabels[player] then
+                            local label = Instance.new("TextLabel")
+                            label.Name = "ESPLabel_" .. player.Name
+                            label.BackgroundTransparency = 1
+                            label.TextColor3 = Color3.new(1, 1, 1)
+                            label.TextStrokeTransparency = 0
+                            label.TextStrokeColor3 = Color3.new(0, 0, 0)
+                            label.Font = Enum.Font.GothamBold
+                            label.TextSize = 12
+                            label.ZIndex = 11
+                            label.Parent = camera
+                            EspLabels[player] = label
+                        end
+                        
+                        local label = EspLabels[player]
+                        label.Text = infoText
+                        label.Position = UDim2.new(0, screenPos.X, 0, screenPos.Y + 50)
+                        label.Visible = true
+                    end
+                else
+                    if EspBoxes[player] then EspBoxes[player].Visible = false end
+                    if EspLabels[player] then EspLabels[player].Visible = false end
+                end
+            end
+        else
+            if EspBoxes[player] then EspBoxes[player].Visible = false end
+            if EspLabels[player] then EspLabels[player].Visible = false end
+        end
+    end
+end
+
+-- Очистка ESP при удалении игрока
+Players.PlayerRemoving:Connect(function(player)
+    if EspBoxes[player] then
+        EspBoxes[player]:Destroy()
+        EspBoxes[player] = nil
+    end
+    if EspLabels[player] then
+        EspLabels[player]:Destroy()
+        EspLabels[player] = nil
+    end
+end)
+
+-- Поиск цели по выбранному режиму дистанции
+local function GetTargetByDistance()
+    local targets = {}
+    local myChar = LocalPlayer.Character
+    local myHRP = myChar and myChar:FindFirstChild("HumanoidRootPart")
+    if not myHRP then return nil end
+
+    for _, plr in ipairs(Players:GetPlayers()) do
+        if plr ~= LocalPlayer and IsAlive(plr) and not IsFriend(plr) then
+            local hrp = plr.Character.HumanoidRootPart
+            local d = (hrp.Position - myHRP.Position).Magnitude
+            table.insert(targets, {player = plr, distance = d})
+        end
+    end
+
+    if #targets == 0 then return nil end
+
+    table.sort(targets, function(a, b) return a.distance < b.distance end)
+
+    if Settings.DistanceMode == "Nearest" then
+        return targets[1].player
+    elseif Settings.DistanceMode == "Middle" then
+        local middleIndex = math.floor(#targets / 2) + 1
+        return targets[middleIndex].player
+    elseif Settings.DistanceMode == "Far" then
+        return targets[#targets].player
+    end
+
+    return targets[1].player
+end
+
+-- Души / TargetESP
+local function RemoveSouls()
+    for _, s in ipairs(Souls) do
+        if s and s.Parent then s:Destroy() end
+    end
+    Souls = {}
+end
+
+local function CreateSouls()
+    if not Settings.SoulsEnabled then return end
+    RemoveSouls()
+    if not CurrentTarget or not IsAlive(CurrentTarget) then return end
+    
+    for i = 1, Settings.SoulCount do
+        local part = Instance.new("Part")
+        part.Size = Vector3.new(0.6,0.6,0.6)
+        part.Shape = Enum.PartType.Ball
+        part.Anchored = true
+        part.CanCollide = false
+        part.Material = Settings.SoulMaterial
+        part.Transparency = Settings.SoulTransparency
+        part.Color = Settings.SoulColor
+
+        local light = Instance.new("PointLight")
+        light.Brightness = 2
+        light.Range = 6
+        light.Color = Settings.SoulColor
+        light.Parent = part
+
+        part.Parent = workspace
+        table.insert(Souls, part)
+    end
+end
+
+local function UpdateSoulColors()
+    if not Settings.SoulsEnabled then return end
+    if Settings.RainbowSouls then
+        local t = tick()
+        for i,s in ipairs(Souls) do
+            local col = Color3.fromHSV((t*0.5 + i/Settings.SoulCount)%1,1,1)
+            s.Color = col
+            if s:FindFirstChildOfClass("PointLight") then
+                s.PointLight.Color = col
+            end
+        end
+    else
+        for _, s in ipairs(Souls) do
+            s.Color = Settings.SoulColor
+            if s:FindFirstChildOfClass("PointLight") then
+                s.PointLight.Color = Settings.SoulColor
+            end
+        end
+    end
+end
+
+-- Функция для получения позиции за спиной цели
+local function GetBehindPosition(hrp, distance)
+    local targetCFrame = hrp.CFrame
+    local lookVector = targetCFrame.LookVector
+    local behindPosition = hrp.Position - lookVector * distance
+    return behindPosition
+end
+
+-- Новая ось: Helix (спираль)
+local function HelixOrbit(hrp, myHRP, angle)
+    local radius = Settings.Radius
+    local height = Settings.Height
+    local spiralHeight = math.sin(angle) * height
+    
+    local offset = Vector3.new(
+        math.cos(angle) * radius,
+        spiralHeight,
+        math.sin(angle) * radius
+    )
+    
+    return hrp.Position + offset
+end
+
+-- Орбита с выбором оси и режимов
+local function StartOrbit()
+    if OrbitConnection then OrbitConnection:Disconnect() end
+    OrbitConnection = RunService.Heartbeat:Connect(function()
+        if Settings.Enabled and CurrentTarget and IsAlive(CurrentTarget) then
+            local hrp = CurrentTarget.Character.HumanoidRootPart
+            local myChar = LocalPlayer.Character
+            local myHRP = myChar and myChar:FindFirstChild("HumanoidRootPart")
+            if not myHRP then return end
+
+            local angle = tick()*Settings.Speed
+            local targetPosition
+            
+            if Settings.Axis == "X" then
+                local offset = Vector3.new(0, math.cos(angle)*Settings.Radius, math.sin(angle)*Settings.Radius)
+                local behindPos = GetBehindPosition(hrp, Settings.Radius)
+                targetPosition = behindPos + offset
+            elseif Settings.Axis == "Y" then
+                local offset = Vector3.new(math.cos(angle)*Settings.Radius, 0, math.sin(angle)*Settings.Radius)
+                targetPosition = hrp.Position + offset
+            elseif Settings.Axis == "Z" then
+                local offset = Vector3.new(0, math.sin(angle)*Settings.Radius, 0)
+                targetPosition = hrp.Position + Vector3.new(0, Settings.Radius + 2, 0) + offset
+            elseif Settings.Axis == "Under" then
+                local offset = Vector3.new(0, math.sin(angle)*Settings.Radius, 0)
+                targetPosition = hrp.Position + Vector3.new(0, -Settings.Radius - 2, 0) + offset
+            elseif Settings.Axis == "Helix" then
+                targetPosition = HelixOrbit(hrp, myHRP, angle)
+            elseif Settings.Axis == "Figure8" then
+                local x = math.sin(angle) * Settings.Radius
+                local y = math.sin(angle * 2) * Settings.Height
+                local z = math.cos(angle) * Settings.Radius * 0.5
+                targetPosition = hrp.Position + Vector3.new(x, y + 2, z)
+            end
+
+            -- Режимы орбиты
+            if Settings.Mode == "Legit-Lerp" then
+                myHRP.CFrame = myHRP.CFrame:Lerp(CFrame.new(targetPosition, hrp.Position), 0.15)
+            elseif Settings.Mode == "HvH-CFrame" then
+                myHRP.CFrame = CFrame.new(targetPosition, hrp.Position)
+            end
+
+            -- AIMLOCK: прицеливание камеры на текущую цель орбиты
+            if Settings.AimlockEnabled and CurrentTarget and IsAlive(CurrentTarget) then
+                local targetHead = CurrentTarget.Character:FindFirstChild("Head")
+                if targetHead then
+                    local camera = workspace.CurrentCamera
+                    camera.CFrame = CFrame.lookAt(camera.CFrame.Position, targetHead.Position)
+                end
+            end
+
+            -- Обновление позиций душ
+            if Settings.SoulsEnabled then
+                for i,s in ipairs(Souls) do
+                    local soulAngle = angle*2 + i*(2*math.pi/Settings.SoulCount)
+                    local x, y, z = 0, 0, 0
+                    
+                    if Settings.Axis == "X" then
+                        local soulBehindPos = GetBehindPosition(hrp, Settings.Radius + 2)
+                        x = 0
+                        y = math.cos(soulAngle)*(Settings.Radius+2)
+                        z = math.sin(soulAngle)*(Settings.Radius+2)
+                        s.Position = soulBehindPos + Vector3.new(x, y, z)
+                    elseif Settings.Axis == "Y" then
+                        x = math.cos(soulAngle)*(Settings.Radius+2)
+                        y = math.sin(tick()*2 + i)*Settings.Height
+                        z = math.sin(soulAngle)*(Settings.Radius+2)
+                        s.Position = hrp.Position + Vector3.new(x, y + 2, z)
+                    elseif Settings.Axis == "Z" then
+                        x = math.cos(soulAngle)*(Settings.Radius+2)
+                        y = Settings.Radius + 3
+                        z = math.sin(soulAngle)*(Settings.Radius+2)
+                        s.Position = hrp.Position + Vector3.new(x, y, z)
+                    elseif Settings.Axis == "Under" then
+                        x = math.cos(soulAngle)*(Settings.Radius+2)
+                        y = -Settings.Radius - 1
+                        z = math.sin(soulAngle)*(Settings.Radius+2)
+                        s.Position = hrp.Position + Vector3.new(x, y, z)
+                    elseif Settings.Axis == "Helix" then
+                        local soulRadius = Settings.Radius + 2
+                        local soulHeight = Settings.Height * 2
+                        local spiralHeight = math.sin(soulAngle) * soulHeight
+                        
+                        x = math.cos(soulAngle) * soulRadius
+                        y = spiralHeight + 2
+                        z = math.sin(soulAngle) * soulRadius
+                        s.Position = hrp.Position + Vector3.new(x, y, z)
+                    elseif Settings.Axis == "Figure8" then
+                        x = math.sin(soulAngle) * (Settings.Radius+2)
+                        y = math.sin(soulAngle * 2) * Settings.Height
+                        z = math.cos(soulAngle) * (Settings.Radius+2) * 0.5
+                        s.Position = hrp.Position + Vector3.new(x, y + 2, z)
+                    end
+                end
+                UpdateSoulColors()
+            end
+        end
+        
+        -- Обновление ESP
+        UpdateEsp()
+    end)
+end
+
+local function StopOrbit()
+    if OrbitConnection then
+        OrbitConnection:Disconnect()
+        OrbitConnection = nil
+    end
+end
+
+-- Функция переключения орбиты
+local function ToggleOrbit()
+    Settings.Enabled = not Settings.Enabled
+    
+    if MobileOrbitBtn then
+        MobileOrbitBtn.Text = Settings.Enabled and "🔴" or "🟢"
+        MobileOrbitBtn.BackgroundColor3 = Settings.Enabled and Color3.fromRGB(150, 0, 0) or Color3.fromRGB(0, 150, 0)
+    end
+    
+    if Settings.Enabled then
+        CurrentTarget = GetTargetByDistance()
+        if CurrentTarget then 
+            CreateSouls() 
+            StartOrbit() 
+        end
+    else
+        StopOrbit()
+        RemoveSouls()
+    end
+    
+    if Gui and Gui.Parent then
+        CreateGUI()
+    end
+end
+
+-- Мобильный GUI с прокруткой
+local function CreateMobileGUI()
+    if MobileGUI then MobileGUI:Destroy() end
+    
+    local MobileScreenGui = Instance.new("ScreenGui")
+    MobileScreenGui.Name = "MobileOrbitGUI"
+    MobileScreenGui.Parent = game.CoreGui
+    MobileScreenGui.ResetOnSpawn = false
+    MobileScreenGui.IgnoreGuiInset = true -- для полного экрана
+
+    -- Кнопка для открытия меню (всегда видна)
+    local menuButton = Instance.new("TextButton")
+    menuButton.Size = UDim2.new(0, 60, 0, 60)
+    menuButton.Position = UDim2.new(0, 20, 0.5, -30)
+    menuButton.Text = "⚙️"
+    menuButton.TextColor3 = Color3.new(1,1,1)
+    menuButton.BackgroundColor3 = Color3.fromRGB(40,40,60)
+    menuButton.BackgroundTransparency = 0.2
+    menuButton.Font = Enum.Font.GothamBold
+    menuButton.TextSize = 24
+    local btnCorner = Instance.new("UICorner")
+    btnCorner.CornerRadius = UDim.new(0, 12)
+    btnCorner.Parent = menuButton
+    menuButton.Parent = MobileScreenGui
+
+    -- Кнопка орбиты (всегда видна)
+    local orbitButton = Instance.new("TextButton")
+    orbitButton.Size = UDim2.new(0, 60, 0, 60)
+    orbitButton.Position = UDim2.new(0, 20, 0.65, -30)
+    orbitButton.Text = Settings.Enabled and "🔴" or "🟢"
+    orbitButton.TextColor3 = Color3.new(1,1,1)
+    orbitButton.BackgroundColor3 = Settings.Enabled and Color3.fromRGB(150, 0, 0) or Color3.fromRGB(0, 150, 0)
+    orbitButton.BackgroundTransparency = 0.2
+    orbitButton.Font = Enum.Font.GothamBold
+    orbitButton.TextSize = 24
+    local orbitCorner = Instance.new("UICorner")
+    orbitCorner.CornerRadius = UDim.new(0, 12)
+    orbitCorner.Parent = orbitButton
+    orbitButton.Parent = MobileScreenGui
+    MobileOrbitBtn = orbitButton
+
+    -- Полноэкранное меню настроек (появляется при нажатии на ⚙️)
+    local settingsFrame = Instance.new("Frame")
+    settingsFrame.Size = UDim2.new(1, 0, 1, 0)
+    settingsFrame.Position = UDim2.new(0, 0, 0, 0)
+    settingsFrame.BackgroundColor3 = Color3.fromRGB(20, 20, 30)
+    settingsFrame.BackgroundTransparency = 0.1
+    settingsFrame.Visible = false
+    settingsFrame.Parent = MobileScreenGui
+
+    -- Заголовок меню
+    local menuTitle = Instance.new("TextLabel")
+    menuTitle.Size = UDim2.new(1, 0, 0, 50)
+    menuTitle.Text = "🪐 Orbital Nexus"
+    menuTitle.TextColor3 = Color3.new(1,1,1)
+    menuTitle.BackgroundColor3 = Color3.fromRGB(30, 30, 40)
+    menuTitle.Font = Enum.Font.GothamBold
+    menuTitle.TextSize = 18
+    menuTitle.Parent = settingsFrame
+
+    -- Кнопка закрытия
+    local closeBtn = Instance.new("TextButton")
+    closeBtn.Size = UDim2.new(0, 50, 0, 50)
+    closeBtn.Position = UDim2.new(1, -50, 0, 0)
+    closeBtn.Text = "✕"
+    closeBtn.TextColor3 = Color3.new(1,1,1)
+    closeBtn.BackgroundColor3 = Color3.fromRGB(150, 0, 0)
+    closeBtn.Font = Enum.Font.GothamBold
+    closeBtn.TextSize = 24
+    closeBtn.Parent = settingsFrame
+
+    -- ScrollingFrame для настроек (ПРОКРУТКА!)
+    local scrollFrame = Instance.new("ScrollingFrame")
+    scrollFrame.Size = UDim2.new(1, 0, 1, -50)
+    scrollFrame.Position = UDim2.new(0, 0, 0, 50)
+    scrollFrame.BackgroundTransparency = 1
+    scrollFrame.ScrollBarThickness = 8
+    scrollFrame.ScrollBarImageColor3 = Color3.fromRGB(100, 100, 150)
+    scrollFrame.CanvasSize = UDim2.new(0, 0, 0, 800) -- Высота для прокрутки
+    scrollFrame.Parent = settingsFrame
+
+    -- Вкладки
+    local tabsFrame = Instance.new("Frame")
+    tabsFrame.Size = UDim2.new(1, 0, 0, 40)
+    tabsFrame.Position = UDim2.new(0, 0, 0, 0)
+    tabsFrame.BackgroundColor3 = Color3.fromRGB(30, 30, 40)
+    tabsFrame.Parent = scrollFrame
+
+    local combatTab = Instance.new("TextButton")
+    combatTab.Size = UDim2.new(0.33, 0, 1, 0)
+    combatTab.Position = UDim2.new(0, 0, 0, 0)
+    combatTab.Text = "⚔️ Combat"
+    combatTab.TextColor3 = Color3.new(1,1,1)
+    combatTab.BackgroundColor3 = Color3.fromRGB(50,50,70)
+    combatTab.Font = Enum.Font.Gotham
+    combatTab.TextSize = 14
+    combatTab.Parent = tabsFrame
+
+    local visualsTab = Instance.new("TextButton")
+    visualsTab.Size = UDim2.new(0.33, 0, 1, 0)
+    visualsTab.Position = UDim2.new(0.33, 0, 0, 0)
+    visualsTab.Text = "👁️ Visuals"
+    visualsTab.TextColor3 = Color3.new(0.7,0.7,0.7)
+    visualsTab.BackgroundColor3 = Color3.fromRGB(40,40,50)
+    visualsTab.Font = Enum.Font.Gotham
+    visualsTab.TextSize = 14
+    visualsTab.Parent = tabsFrame
+
+    local miscTab = Instance.new("TextButton")
+    miscTab.Size = UDim2.new(0.34, 0, 1, 0)
+    miscTab.Position = UDim2.new(0.66, 0, 0, 0)
+    miscTab.Text = "⚙️ Misc"
+    miscTab.TextColor3 = Color3.new(0.7,0.7,0.7)
+    miscTab.BackgroundColor3 = Color3.fromRGB(40,40,50)
+    miscTab.Font = Enum.Font.Gotham
+    miscTab.TextSize = 14
+    miscTab.Parent = tabsFrame
+
+    -- Контейнеры для контента
+    local combatContent = Instance.new("Frame")
+    combatContent.Size = UDim2.new(1, 0, 0, 600)
+    combatContent.Position = UDim2.new(0, 0, 0, 40)
+    combatContent.BackgroundTransparency = 1
+    combatContent.Visible = true
+    combatContent.Parent = scrollFrame
+
+    local visualsContent = Instance.new("Frame")
+    visualsContent.Size = UDim2.new(1, 0, 0, 400)
+    visualsContent.Position = UDim2.new(0, 0, 0, 40)
+    visualsContent.BackgroundTransparency = 1
+    visualsContent.Visible = false
+    visualsContent.Parent = scrollFrame
+
+    local miscContent = Instance.new("Frame")
+    miscContent.Size = UDim2.new(1, 0, 0, 300)
+    miscContent.Position = UDim2.new(0, 0, 0, 40)
+    miscContent.BackgroundTransparency = 1
+    miscContent.Visible = false
+    miscContent.Parent = scrollFrame
+
+    -- Функция создания настроек для мобилок
+    local function CreateMobileSetting(parent, text, yPos, callback, value)
+        local frame = Instance.new("Frame")
+        frame.Size = UDim2.new(0.9, 0, 0, 50)
+        frame.Position = UDim2.new(0.05, 0, 0, yPos)
+        frame.BackgroundColor3 = Color3.fromRGB(40, 40, 50)
+        local corner = Instance.new("UICorner")
+        corner.CornerRadius = UDim.new(0, 8)
+        corner.Parent = frame
+        frame.Parent = parent
+
+        local label = Instance.new("TextLabel")
+        label.Size = UDim2.new(0.6, 0, 1, 0)
+        label.Position = UDim2.new(0, 10, 0, 0)
+        label.Text = text
+        label.TextColor3 = Color3.new(1,1,1)
+        label.BackgroundTransparency = 1
+        label.Font = Enum.Font.Gotham
+        label.TextSize = 14
+        label.TextXAlignment = Enum.TextXAlignment.Left
+        label.Parent = frame
+
+        local btn = Instance.new("TextButton")
+        btn.Size = UDim2.new(0.3, 0, 0.7, 0)
+        btn.Position = UDim2.new(0.68, 0, 0.15, 0)
+        btn.Text = tostring(value)
+        btn.BackgroundColor3 = Color3.fromRGB(60,60,80)
+        btn.TextColor3 = Color3.new(1,1,1)
+        btn.Font = Enum.Font.Gotham
+        btn.TextSize = 14
+        local btnCorner = Instance.new("UICorner")
+        btnCorner.CornerRadius = UDim.new(0, 6)
+        btnCorner.Parent = btn
+        btn.Parent = frame
+
+        btn.MouseButton1Click:Connect(function()
+            callback(btn)
+        end)
+
+        return btn
+    end
+
+    -- Combat настройки (мобильные)
+    local yPos = 5
+    local orbitBtn = CreateMobileSetting(combatContent, "Orbit", yPos, function(btn)
+        ToggleOrbit()
+        btn.Text = Settings.Enabled and "ON" or "OFF"
+        btn.BackgroundColor3 = Settings.Enabled and Color3.fromRGB(0,120,0) or Color3.fromRGB(120,0,0)
+    end, Settings.Enabled and "ON" or "OFF")
+    yPos = yPos + 55
+
+    local modeBtn = CreateMobileSetting(combatContent, "Mode", yPos, function(btn)
+        local modes = {"Legit-Lerp", "HvH-CFrame"}
+        local currentIndex = 1
+        for i, mode in ipairs(modes) do
+            if mode == Settings.Mode then
+                currentIndex = i
+                break
+            end
+        end
+        currentIndex = (currentIndex % #modes) + 1
+        Settings.Mode = modes[currentIndex]
+        btn.Text = string.sub(Settings.Mode, 1, 8)
+        if Settings.Enabled then
+            StopOrbit()
+            StartOrbit()
+        end
+    end, string.sub(Settings.Mode, 1, 8))
+    yPos = yPos + 55
+
+    local distanceBtn = CreateMobileSetting(combatContent, "Distance", yPos, function(btn)
+        local distanceModes = {"Nearest", "Middle", "Far"}
+        local currentIndex = 1
+        for i, mode in ipairs(distanceModes) do
+            if mode == Settings.DistanceMode then
+                currentIndex = i
+                break
+            end
+        end
+        currentIndex = (currentIndex % #distanceModes) + 1
+        Settings.DistanceMode = distanceModes[currentIndex]
+        btn.Text = Settings.DistanceMode
+        if Settings.Enabled then
+            CurrentTarget = GetTargetByDistance()
+            if CurrentTarget then
+                StopOrbit()
+                StartOrbit()
+            end
+        end
+    end, Settings.DistanceMode)
+    yPos = yPos + 55
+
+    local speedBtn = CreateMobileSetting(combatContent, "Speed", yPos, function(btn)
+        Settings.Speed = (Settings.Speed % 10) + 1
+        btn.Text = Settings.Speed
+    end, Settings.Speed)
+    yPos = yPos + 55
+
+    local radiusBtn = CreateMobileSetting(combatContent, "Radius", yPos, function(btn)
+        Settings.Radius = (Settings.Radius % 10) + 2
+        btn.Text = Settings.Radius
+    end, Settings.Radius)
+    yPos = yPos + 55
+
+    local heightBtn = CreateMobileSetting(combatContent, "Height", yPos, function(btn)
+        Settings.Height = (Settings.Height % 8) + 1
+        btn.Text = Settings.Height
+    end, Settings.Height)
+    yPos = yPos + 55
+
+    local axisBtn = CreateMobileSetting(combatContent, "Axis", yPos, function(btn)
+        local axisNames = {"X", "Y", "Z", "Under", "Helix", "Figure8"}
+        local currentIndex = 1
+        for i, axis in ipairs(axisNames) do
+            if axis == Settings.Axis then
+                currentIndex = i
+                break
+            end
+        end
+        currentIndex = (currentIndex % #axisNames) + 1
+        Settings.Axis = axisNames[currentIndex]
+        btn.Text = Settings.Axis
+        if Settings.Enabled then
+            StopOrbit()
+            StartOrbit()
+        end
+    end, Settings.Axis)
+    yPos = yPos + 55
+
+    -- AIMLOCK (просто вкл/выкл)
+    local aimlockBtn = CreateMobileSetting(combatContent, "Aimlock", yPos, function(btn)
+        Settings.AimlockEnabled = not Settings.AimlockEnabled
+        btn.Text = Settings.AimlockEnabled and "ON" or "OFF"
+        btn.BackgroundColor3 = Settings.AimlockEnabled and Color3.fromRGB(0,120,0) or Color3.fromRGB(120,0,0)
+    end, "OFF")
+    yPos = yPos + 55
+
+    -- Visuals настройки (мобильные)
+    local vYPos = 5
+    
+    local soulsColorBtn = CreateMobileSetting(visualsContent, "Souls Color", vYPos, function(btn)
+        local colors = {
+            {name = "Red", color = Color3.fromRGB(255,0,0)},
+            {name = "Green", color = Color3.fromRGB(0,255,0)},
+            {name = "Blue", color = Color3.fromRGB(0,0,255)},
+            {name = "Yellow", color = Color3.fromRGB(255,255,0)},
+            {name = "Purple", color = Color3.fromRGB(255,0,255)},
+            {name = "Cyan", color = Color3.fromRGB(0,255,255)},
+            {name = "Orange", color = Color3.fromRGB(255,165,0)},
+            {name = "White", color = Color3.fromRGB(255,255,255)}
+        }
+        local currentIndex = 1
+        for i, col in ipairs(colors) do
+            if col.color == Settings.SoulColor then
+                currentIndex = i
+                break
+            end
+        end
+        currentIndex = (currentIndex % #colors) + 1
+        Settings.SoulColor = colors[currentIndex].color
+        Settings.RainbowSouls = false
+        btn.Text = colors[currentIndex].name
+        UpdateSoulColors()
+    end, "Yellow")
+    vYPos = vYPos + 55
+
+    local soulsCountBtn = CreateMobileSetting(visualsContent, "Souls Count", vYPos, function(btn)
+        Settings.SoulCount = (Settings.SoulCount % 20) + 3
+        btn.Text = Settings.SoulCount
+        if Settings.Enabled and Settings.SoulsEnabled then
+            CreateSouls()
+        end
+    end, Settings.SoulCount)
+    vYPos = vYPos + 55
+
+    local rainbowSoulsBtn = CreateMobileSetting(visualsContent, "Rainbow Souls", vYPos, function(btn)
+        Settings.RainbowSouls = not Settings.RainbowSouls
+        btn.Text = Settings.RainbowSouls and "ON" or "OFF"
+        btn.BackgroundColor3 = Settings.RainbowSouls and Color3.fromRGB(0,120,0) or Color3.fromRGB(120,0,0)
+    end, "OFF")
+    vYPos = vYPos + 55
+
+    local soulsEnabledBtn = CreateMobileSetting(visualsContent, "Souls", vYPos, function(btn)
+        Settings.SoulsEnabled = not Settings.SoulsEnabled
+        btn.Text = Settings.SoulsEnabled and "ON" or "OFF"
+        btn.BackgroundColor3 = Settings.SoulsEnabled and Color3.fromRGB(0,120,0) or Color3.fromRGB(120,0,0)
+        if Settings.SoulsEnabled then
+            if Settings.Enabled then CreateSouls() end
+        else
+            RemoveSouls()
+        end
+    end, "ON")
+    vYPos = vYPos + 55
+
+    local espBtn = CreateMobileSetting(visualsContent, "ESP", vYPos, function(btn)
+        Settings.EspEnabled = not Settings.EspEnabled
+        btn.Text = Settings.EspEnabled and "ON" or "OFF"
+        btn.BackgroundColor3 = Settings.EspEnabled and Color3.fromRGB(0,120,0) or Color3.fromRGB(120,0,0)
+        UpdateEsp()
+    end, "OFF")
+    vYPos = vYPos + 55
+
+    -- Misc настройки (мобильные)
+    local mYPos = 5
+    
+    local friendListBtn = CreateMobileSetting(miscContent, "FriendList", mYPos, function(btn)
+        OpenFriendList()
+    end, "Open")
+    mYPos = mYPos + 55
+
+    local noFriendDamageBtn = CreateMobileSetting(miscContent, "NoFriendDmg", mYPos, function(btn)
+        Settings.NoFriendDamage = not Settings.NoFriendDamage
+        btn.Text = Settings.NoFriendDamage and "ON" or "OFF"
+        btn.BackgroundColor3 = Settings.NoFriendDamage and Color3.fromRGB(0,120,0) or Color3.fromRGB(120,0,0)
+    end, Settings.NoFriendDamage and "ON" or "OFF")
+    mYPos = mYPos + 55
+
+    -- Обновление CanvasSize для прокрутки
+    combatContent.Size = UDim2.new(1, 0, 0, yPos + 10)
+    visualsContent.Size = UDim2.new(1, 0, 0, vYPos + 10)
+    miscContent.Size = UDim2.new(1, 0, 0, mYPos + 10)
+    scrollFrame.CanvasSize = UDim2.new(0, 0, 0, math.max(yPos, vYPos, mYPos) + 100)
+
+    -- Переключение вкладок
+    local function SwitchMobileTab(tab)
+        combatContent.Visible = (tab == "Combat")
+        visualsContent.Visible = (tab == "Visuals")
+        miscContent.Visible = (tab == "Misc")
+        
+        combatTab.BackgroundColor3 = (tab == "Combat") and Color3.fromRGB(50,50,70) or Color3.fromRGB(40,40,50)
+        combatTab.TextColor3 = (tab == "Combat") and Color3.new(1,1,1) or Color3.new(0.7,0.7,0.7)
+        visualsTab.BackgroundColor3 = (tab == "Visuals") and Color3.fromRGB(50,50,70) or Color3.fromRGB(40,40,50)
+        visualsTab.TextColor3 = (tab == "Visuals") and Color3.new(1,1,1) or Color3.new(0.7,0.7,0.7)
+        miscTab.BackgroundColor3 = (tab == "Misc") and Color3.fromRGB(50,50,70) or Color3.fromRGB(40,40,50)
+        miscTab.TextColor3 = (tab == "Misc") and Color3.new(1,1,1) or Color3.new(0.7,0.7,0.7)
+        
+        scrollFrame.CanvasPosition = Vector2.new(0, 0)
+    end
+
+    combatTab.MouseButton1Click:Connect(function() SwitchMobileTab("Combat") end)
+    visualsTab.MouseButton1Click:Connect(function() SwitchMobileTab("Visuals") end)
+    miscTab.MouseButton1Click:Connect(function() SwitchMobileTab("Misc") end)
+
+    -- Открытие/закрытие меню
+    menuButton.MouseButton1Click:Connect(function()
+        settingsFrame.Visible = not settingsFrame.Visible
+    end)
+
+    closeBtn.MouseButton1Click:Connect(function()
+        settingsFrame.Visible = false
+    end)
+
+    orbitButton.MouseButton1Click:Connect(function()
+        ToggleOrbit()
+    end)
+
+    -- Перетаскивание кнопок
+    local function makeDraggable(btn, frame)
+        local dragging = false
+        local dragOffset = Vector2.new(0,0)
+        
+        btn.InputBegan:Connect(function(input)
+            if input.UserInputType == Enum.UserInputType.Touch then
+                dragging = true
+                dragOffset = Vector2.new(input.Position.X - frame.AbsolutePosition.X, input.Position.Y - frame.AbsolutePosition.Y)
+            end
+        end)
+
+        btn.InputEnded:Connect(function(input)
+            if input.UserInputType == Enum.UserInputType.Touch then
+                dragging = false
+            end
+        end)
+
+        UserInputService.InputChanged:Connect(function(input)
+            if dragging and input.UserInputType == Enum.UserInputType.Touch then
+                local touchPos = input.Position
+                frame.Position = UDim2.new(0, touchPos.X - dragOffset.X, 0, touchPos.Y - dragOffset.Y)
+            end
+        end)
+    end
+
+    makeDraggable(menuButton, menuButton)
+    makeDraggable(orbitButton, orbitButton)
+
+    MobileGUI = MobileScreenGui
+end
+
+-- FriendList GUI (остается без изменений)
+local function OpenFriendList()
+    local existingFriendGUI = game.CoreGui:FindFirstChild("FriendListGUI")
+    if existingFriendGUI then
+        existingFriendGUI:Destroy()
+        return
+    end
+    
+    local friendGui = Instance.new("ScreenGui")
+    friendGui.Name = "FriendListGUI"
+    friendGui.Parent = game.CoreGui
+    friendGui.ResetOnSpawn = false
+    friendGui.IgnoreGuiInset = true
+    
+    local friendFrame = Instance.new("Frame")
+    friendFrame.Size = UDim2.new(0, 300, 0, 400)
+    friendFrame.Position = UDim2.new(0.5, -150, 0.5, -200)
+    friendFrame.BackgroundColor3 = Color3.fromRGB(40,40,60)
+    friendFrame.Active = true
+    friendFrame.Draggable = true
+    
+    local corner = Instance.new("UICorner")
+    corner.CornerRadius = UDim.new(0,12)
+    corner.Parent = friendFrame
+    
+    local title = Instance.new("TextLabel")
+    title.Size = UDim2.new(1,0,0,40)
+    title.Text = "👥 Friend List"
+    title.TextColor3 = Color3.new(1,1,1)
+    title.BackgroundTransparency = 1
+    title.Font = Enum.Font.GothamBold
+    title.TextSize = 18
+    title.Parent = friendFrame
+    
+    local scrollFrame = Instance.new("ScrollingFrame")
+    scrollFrame.Size = UDim2.new(0.9,0,0,280)
+    scrollFrame.Position = UDim2.new(0.05,0,0.12,0)
+    scrollFrame.BackgroundColor3 = Color3.fromRGB(50,50,70)
+    scrollFrame.BorderSizePixel = 0
+    scrollFrame.ScrollBarThickness = 8
+    scrollFrame.Parent = friendFrame
+    
+    local closeBtn = Instance.new("TextButton")
+    closeBtn.Size = UDim2.new(0.4,0,0,40)
+    closeBtn.Position = UDim2.new(0.3,0,0.85,0)
+    closeBtn.Text = "CLOSE"
+    closeBtn.BackgroundColor3 = Color3.fromRGB(150,0,0)
+    closeBtn.TextColor3 = Color3.new(1,1,1)
+    closeBtn.Font = Enum.Font.Gotham
+    closeBtn.TextSize = 14
+    local btnCorner = Instance.new("UICorner")
+    btnCorner.CornerRadius = UDim.new(0,6)
+    btnCorner.Parent = closeBtn
+    closeBtn.Parent = friendFrame
+    
+    local addBtn = Instance.new("TextButton")
+    addBtn.Size = UDim2.new(0.9,0,0,40)
+    addBtn.Position = UDim2.new(0.05,0,0.72,0)
+    addBtn.Text = "➕ ADD CURRENT TARGET"
+    addBtn.BackgroundColor3 = Color3.fromRGB(0,100,0)
+    addBtn.TextColor3 = Color3.new(1,1,1)
+    addBtn.Font = Enum.Font.Gotham
+    addBtn.TextSize = 14
+    local addCorner = Instance.new("UICorner")
+    addCorner.CornerRadius = UDim.new(0,6)
+    addCorner.Parent = addBtn
+    addBtn.Parent = friendFrame
+    
+    local function UpdateFriendList()
+        scrollFrame:ClearAllChildren()
+        local yPos = 0
+        
+        for friendName, _ in pairs(FriendList) do
+            local friendEntry = Instance.new("Frame")
+            friendEntry.Size = UDim2.new(1,0,0,35)
+            friendEntry.Position = UDim2.new(0,0,0,yPos)
+            friendEntry.BackgroundColor3 = Color3.fromRGB(60,60,80)
+            local entryCorner = Instance.new("UICorner")
+            entryCorner.CornerRadius = UDim.new(0,6)
+            entryCorner.Parent = friendEntry
+            friendEntry.Parent = scrollFrame
+            
+            local nameLabel = Instance.new("TextLabel")
+            nameLabel.Size = UDim2.new(0.7,0,1,0)
+            nameLabel.Position = UDim2.new(0,10,0,0)
+            nameLabel.Text = friendName
+            nameLabel.TextColor3 = Color3.new(1,1,1)
+            nameLabel.BackgroundTransparency = 1
+            nameLabel.Font = Enum.Font.Gotham
+            nameLabel.TextSize = 14
+            nameLabel.TextXAlignment = Enum.TextXAlignment.Left
+            nameLabel.Parent = friendEntry
+            
+            local removeBtn = Instance.new("TextButton")
+            removeBtn.Size = UDim2.new(0.2,0,0.7,0)
+            removeBtn.Position = UDim2.new(0.75,0,0.15,0)
+            removeBtn.Text = "✕"
+            removeBtn.BackgroundColor3 = Color3.fromRGB(150,0,0)
+            removeBtn.TextColor3 = Color3.new(1,1,1)
+            removeBtn.Font = Enum.Font.GothamBold
+            removeBtn.TextSize = 16
+            local removeCorner = Instance.new("UICorner")
+            removeCorner.CornerRadius = UDim.new(0,4)
+            removeCorner.Parent = removeBtn
+            removeBtn.Parent = friendEntry
+            
+            removeBtn.MouseButton1Click:Connect(function()
+                FriendList[friendName] = nil
+                UpdateFriendList()
+            end)
+            
+            yPos = yPos + 40
+        end
+        
+        scrollFrame.CanvasSize = UDim2.new(0,0,0,yPos)
+    end
+    
+    addBtn.MouseButton1Click:Connect(function()
+        if CurrentTarget then
+            FriendList[CurrentTarget.Name] = true
+            UpdateFriendList()
+        end
+    end)
+    
+    closeBtn.MouseButton1Click:Connect(function()
+        friendGui:Destroy()
+    end)
+    
+    UpdateFriendList()
+    friendFrame.Parent = friendGui
+end
+
+-- Основной GUI для ПК
+local function CreateGUI()
+    if Gui then 
+        Gui:Destroy()
+        Gui = nil
+    end
+    
+    local ScreenGui = Instance.new("ScreenGui")
+    ScreenGui.Name = "OrbitalNexusGUI"
+    ScreenGui.Parent = game.CoreGui
+    ScreenGui.ResetOnSpawn = false
+
+    local mainFrame = Instance.new("Frame")
+    mainFrame.Size = UDim2.new(0, 320, 0, 450)
+    mainFrame.Position = UDim2.new(0, 10, 0, 10)
+    mainFrame.BackgroundColor3 = Color3.fromRGB(30,30,40)
+    local corner = Instance.new("UICorner")
+    corner.CornerRadius = UDim.new(0,8)
+    corner.Parent = mainFrame
+
+    -- Заголовок
+    local title = Instance.new("TextLabel")
+    title.Size = UDim2.new(1,0,0,25)
+    title.Text = "🪐 Orbital Nexus v15.5"
+    title.TextColor3 = Color3.new(1,1,1)
+    title.BackgroundTransparency = 1
+    title.Font = Enum.Font.GothamBold
+    title.TextSize = 14
+    title.Parent = mainFrame
+
+    -- Вкладки
+    local tabsFrame = Instance.new("Frame")
+    tabsFrame.Size = UDim2.new(1,0,0,30)
+    tabsFrame.Position = UDim2.new(0,0,0,25)
+    tabsFrame.BackgroundTransparency = 1
+    tabsFrame.Parent = mainFrame
+
+    local combatTab = Instance.new("TextButton")
+    combatTab.Size = UDim2.new(0.333,0,1,0)
+    combatTab.Position = UDim2.new(0,0,0,0)
+    combatTab.Text = "⚔️ Combat"
+    combatTab.TextColor3 = Color3.new(1,1,1)
+    combatTab.BackgroundColor3 = Color3.fromRGB(50,50,70)
+    combatTab.Font = Enum.Font.Gotham
+    combatTab.TextSize = 11
+    combatTab.Parent = tabsFrame
+
+    local visualsTab = Instance.new("TextButton")
+    visualsTab.Size = UDim2.new(0.333,0,1,0)
+    visualsTab.Position = UDim2.new(0.333,0,0,0)
+    visualsTab.Text = "👁️ Visuals"
+    visualsTab.TextColor3 = Color3.new(0.7,0.7,0.7)
+    visualsTab.BackgroundColor3 = Color3.fromRGB(40,40,50)
+    visualsTab.Font = Enum.Font.Gotham
+    visualsTab.TextSize = 11
+    visualsTab.Parent = tabsFrame
+
+    local miscTab = Instance.new("TextButton")
+    miscTab.Size = UDim2.new(0.334,0,1,0)
+    miscTab.Position = UDim2.new(0.666,0,0,0)
+    miscTab.Text = "⚙️ Misc"
+    miscTab.TextColor3 = Color3.new(0.7,0.7,0.7)
+    miscTab.BackgroundColor3 = Color3.fromRGB(40,40,50)
+    miscTab.Font = Enum.Font.Gotham
+    miscTab.TextSize = 11
+    miscTab.Parent = tabsFrame
+
+    -- ScrollingFrame для контента (ПРОКРУТКА!)
+    local scrollFrame = Instance.new("ScrollingFrame")
+    scrollFrame.Size = UDim2.new(1, 0, 1, -55)
+    scrollFrame.Position = UDim2.new(0, 0, 0, 55)
+    scrollFrame.BackgroundTransparency = 1
+    scrollFrame.ScrollBarThickness = 8
+    scrollFrame.ScrollBarImageColor3 = Color3.fromRGB(100, 100, 150)
+    scrollFrame.CanvasSize = UDim2.new(0, 0, 0, 600)
+    scrollFrame.Parent = mainFrame
+
+    -- Combat Tab Content
+    local combatContent = Instance.new("Frame")
+    combatContent.Size = UDim2.new(1, 0, 0, 400)
+    combatContent.BackgroundTransparency = 1
+    combatContent.Visible = true
+    combatContent.Parent = scrollFrame
+
+    -- Visuals Tab Content
+    local visualsContent = Instance.new("Frame")
+    visualsContent.Size = UDim2.new(1, 0, 0, 350)
+    visualsContent.BackgroundTransparency = 1
+    visualsContent.Visible = false
+    visualsContent.Parent = scrollFrame
+
+    -- Misc Tab Content
+    local miscContent = Instance.new("Frame")
+    miscContent.Size = UDim2.new(1, 0, 0, 200)
+    miscContent.BackgroundTransparency = 1
+    miscContent.Visible = false
+    miscContent.Parent = scrollFrame
+
+    local function CreateSetting(parent, text, yPos, callback, value)
+        local frame = Instance.new("Frame")
+        frame.Size = UDim2.new(0.9,0,0,25)
+        frame.Position = UDim2.new(0.05,0,0,yPos)
+        frame.BackgroundTransparency = 1
+        frame.Parent = parent
+
+        local label = Instance.new("TextLabel")
+        label.Size = UDim2.new(0.6,0,1,0)
+        label.Text = text
+        label.TextColor3 = Color3.new(1,1,1)
+        label.BackgroundTransparency = 1
+        label.Font = Enum.Font.Gotham
+        label.TextSize = 12
+        label.TextXAlignment = Enum.TextXAlignment.Left
+        label.Parent = frame
+
+        local btn = Instance.new("TextButton")
+        btn.Size = UDim2.new(0.35,0,0.8,0)
+        btn.Position = UDim2.new(0.65,0,0.1,0)
+        btn.Text = tostring(value)
+        btn.BackgroundColor3 = Color3.fromRGB(60,60,80)
+        btn.TextColor3 = Color3.new(1,1,1)
+        btn.Font = Enum.Font.Gotham
+        btn.TextSize = 10
+        local corner = Instance.new("UICorner")
+        corner.CornerRadius = UDim.new(0,4)
+        corner.Parent = btn
+        btn.Parent = frame
+
+        btn.MouseButton1Click:Connect(function()
+            callback(btn)
+        end)
+
+        return btn
+    end
+
+    -- Combat Settings
+    local yPos = 0
+    
+    local orbitBtn = CreateSetting(combatContent, "Orbit:", yPos, function(btn)
+        ToggleOrbit()
+        btn.Text = Settings.Enabled and "ON" or "OFF"
+        btn.BackgroundColor3 = Settings.Enabled and Color3.fromRGB(0,120,0) or Color3.fromRGB(120,0,0)
+    end, Settings.Enabled and "ON" or "OFF")
+    yPos = yPos + 30
+
+    local modeBtn = CreateSetting(combatContent, "Mode:", yPos, function(btn)
+        local modes = {"Legit-Lerp", "HvH-CFrame"}
+        local currentIndex = 1
+        for i, mode in ipairs(modes) do
+            if mode == Settings.Mode then
+                currentIndex = i
+                break
+            end
+        end
+        currentIndex = (currentIndex % #modes) + 1
+        Settings.Mode = modes[currentIndex]
+        btn.Text = Settings.Mode
+        if Settings.Enabled then
+            StopOrbit()
+            StartOrbit()
+        end
+    end, Settings.Mode)
+    yPos = yPos + 30
+
+    local distanceBtn = CreateSetting(combatContent, "Distance:", yPos, function(btn)
+        local distanceModes = {"Nearest", "Middle", "Far"}
+        local currentIndex = 1
+        for i, mode in ipairs(distanceModes) do
+            if mode == Settings.DistanceMode then
+                currentIndex = i
+                break
+            end
+        end
+        currentIndex = (currentIndex % #distanceModes) + 1
+        Settings.DistanceMode = distanceModes[currentIndex]
+        btn.Text = Settings.DistanceMode
+        
+        if Settings.Enabled then
+            CurrentTarget = GetTargetByDistance()
+            if CurrentTarget then
+                StopOrbit()
+                StartOrbit()
+            end
+        end
+    end, Settings.DistanceMode)
+    yPos = yPos + 30
+
+    local speedBtn = CreateSetting(combatContent, "Speed:", yPos, function(btn)
+        Settings.Speed = (Settings.Speed % 10) + 1
+        btn.Text = Settings.Speed
+    end, Settings.Speed)
+    yPos = yPos + 30
+
+    local radiusBtn = CreateSetting(combatContent, "Radius:", yPos, function(btn)
+        Settings.Radius = (Settings.Radius % 10) + 2
+        btn.Text = Settings.Radius
+    end, Settings.Radius)
+    yPos = yPos + 30
+
+    local heightBtn = CreateSetting(combatContent, "Height:", yPos, function(btn)
+        Settings.Height = (Settings.Height % 8) + 1
+        btn.Text = Settings.Height
+    end, Settings.Height)
+    yPos = yPos + 30
+
+    local axisBtn = CreateSetting(combatContent, "Axis:", yPos, function(btn)
+        local axisNames = {"X", "Y", "Z", "Under", "Helix", "Figure8"}
+        local currentIndex = 1
+        for i, axis in ipairs(axisNames) do
+            if axis == Settings.Axis then
+                currentIndex = i
+                break
+            end
+        end
+        currentIndex = (currentIndex % #axisNames) + 1
+        Settings.Axis = axisNames[currentIndex]
+        btn.Text = Settings.Axis
+        if Settings.Enabled then
+            StopOrbit()
+            StartOrbit()
+        end
+    end, Settings.Axis)
+    yPos = yPos + 30
+
+    local bindBtn = CreateSetting(combatContent, "Orbit Bind:", yPos, function(btn)
+        if IsMobile then
+            local tooltip = Instance.new("TextLabel")
+            tooltip.Size = UDim2.new(1,0,0,40)
+            tooltip.Position = UDim2.new(0,0,0,-45)
+            tooltip.Text = "На мобилке используйте кнопки 📱"
+            tooltip.BackgroundColor3 = Color3.fromRGB(60,60,80)
+            tooltip.TextColor3 = Color3.new(1,1,1)
+            tooltip.Font = Enum.Font.Gotham
+            tooltip.TextSize = 10
+            tooltip.Parent = btn
+            wait(2)
+            tooltip:Destroy()
+        else
+            btn.Text = "..."
+            WaitingForBind = true
+            local input = UserInputService.InputBegan:Wait()
+            if input.UserInputType == Enum.UserInputType.Keyboard then
+                Settings.ToggleKey = input.KeyCode
+                btn.Text = input.KeyCode.Name
+                WaitingForBind = false
+            end
+        end
+    end, IsMobile and "📱" or Settings.ToggleKey.Name)
+    yPos = yPos + 35
+
+    -- AIMLOCK (просто вкл/выкл)
+    local aimlockBtn = CreateSetting(combatContent, "Aimlock:", yPos, function(btn)
+        Settings.AimlockEnabled = not Settings.AimlockEnabled
+        btn.Text = Settings.AimlockEnabled and "ON" or "OFF"
+        btn.BackgroundColor3 = Settings.AimlockEnabled and Color3.fromRGB(0,120,0) or Color3.fromRGB(120,0,0)
+    end, "OFF")
+    yPos = yPos + 30
+
+    -- Visuals Settings
+    local vYPos = 0
+    
+    local soulsColorBtn = CreateSetting(visualsContent, "Souls Color:", vYPos, function(btn)
+        local colors = {
+            {name = "Red", color = Color3.fromRGB(255,0,0)},
+            {name = "Green", color = Color3.fromRGB(0,255,0)},
+            {name = "Blue", color = Color3.fromRGB(0,0,255)},
+            {name = "Yellow", color = Color3.fromRGB(255,255,0)},
+            {name = "Purple", color = Color3.fromRGB(255,0,255)},
+            {name = "Cyan", color = Color3.fromRGB(0,255,255)},
+            {name = "Orange", color = Color3.fromRGB(255,165,0)},
+            {name = "White", color = Color3.fromRGB(255,255,255)}
+        }
+        local currentIndex = 1
+        for i, col in ipairs(colors) do
+            if col.color == Settings.SoulColor then
+                currentIndex = i
+                break
+            end
+        end
+        currentIndex = (currentIndex % #colors) + 1
+        Settings.SoulColor = colors[currentIndex].color
+        Settings.RainbowSouls = false
+        btn.Text = colors[currentIndex].name
+        UpdateSoulColors()
+    end, "Yellow")
+    vYPos = vYPos + 30
+
+    local soulsCountBtn = CreateSetting(visualsContent, "Souls Count:", vYPos, function(btn)
+        Settings.SoulCount = (Settings.SoulCount % 20) + 3
+        btn.Text = Settings.SoulCount
+        if Settings.Enabled and Settings.SoulsEnabled then
+            CreateSouls()
+        end
+    end, Settings.SoulCount)
+    vYPos = vYPos + 30
+
+    local rainbowSoulsBtn = CreateSetting(visualsContent, "Rainbow Souls:", vYPos, function(btn)
+        Settings.RainbowSouls = not Settings.RainbowSouls
+        btn.Text = Settings.RainbowSouls and "ON" or "OFF"
+        btn.BackgroundColor3 = Settings.RainbowSouls and Color3.fromRGB(0,120,0) or Color3.fromRGB(120,0,0)
+    end, "OFF")
+    vYPos = vYPos + 30
+
+    local soulsEnabledBtn = CreateSetting(visualsContent, "Souls:", vYPos, function(btn)
+        Settings.SoulsEnabled = not Settings.SoulsEnabled
+        btn.Text = Settings.SoulsEnabled and "ON" or "OFF"
+        btn.BackgroundColor3 = Settings.SoulsEnabled and Color3.fromRGB(0,120,0) or Color3.fromRGB(120,0,0)
+        if Settings.SoulsEnabled then
+            if Settings.Enabled then CreateSouls() end
+        else
+            RemoveSouls()
+        end
+    end, "ON")
+    vYPos = vYPos + 30
+
+    local espBtn = CreateSetting(visualsContent, "ESP:", vYPos, function(btn)
+        Settings.EspEnabled = not Settings.EspEnabled
+        btn.Text = Settings.EspEnabled and "ON" or "OFF"
+        btn.BackgroundColor3 = Settings.EspEnabled and Color3.fromRGB(0,120,0) or Color3.fromRGB(120,0,0)
+        UpdateEsp()
+    end, "OFF")
+    vYPos = vYPos + 30
+
+    -- Misc Settings
+    local mYPos = 0
+    
+    local friendListBtn = CreateSetting(miscContent, "FriendList:", mYPos, function(btn)
+        OpenFriendList()
+    end, "Open")
+    mYPos = mYPos + 30
+
+    local noFriendDamageBtn = CreateSetting(miscContent, "NoFriendDamage:", mYPos, function(btn)
+        Settings.NoFriendDamage = not Settings.NoFriendDamage
+        btn.Text = Settings.NoFriendDamage and "ON" or "OFF"
+        btn.BackgroundColor3 = Settings.NoFriendDamage and Color3.fromRGB(0,120,0) or Color3.fromRGB(120,0,0)
+    end, Settings.NoFriendDamage and "ON" or "OFF")
+    mYPos = mYPos + 30
+
+    local platformBtn = CreateSetting(miscContent, "Platform:", mYPos, function(btn)
+        local platforms = {"Auto", "Mobile", "PC"}
+        local currentIndex = 1
+        for i, platform in ipairs(platforms) do
+            if platform == Settings.Platform then
+                currentIndex = i
+                break
+            end
+        end
+        currentIndex = (currentIndex % #platforms) + 1
+        Settings.Platform = platforms[currentIndex]
+        btn.Text = Settings.Platform
+        
+        if Settings.Platform == "Mobile" then
+            CreateMobileGUI()
+        elseif Settings.Platform == "PC" and MobileGUI then
+            MobileGUI:Destroy()
+            MobileGUI = nil
+        elseif Settings.Platform == "Auto" then
+            if IsMobile then
+                CreateMobileGUI()
+            elseif MobileGUI then
+                MobileGUI:Destroy()
+                MobileGUI = nil
+            end
+        end
+    end, Settings.Platform)
+
+    -- Обновление CanvasSize
+    combatContent.Size = UDim2.new(1, 0, 0, yPos + 10)
+    visualsContent.Size = UDim2.new(1, 0, 0, vYPos + 10)
+    miscContent.Size = UDim2.new(1, 0, 0, mYPos + 10)
+    scrollFrame.CanvasSize = UDim2.new(0, 0, 0, math.max(yPos, vYPos, mYPos) + 50)
+
+    -- Переключение вкладок
+    local function SwitchTab(tabName)
+        CurrentTab = tabName
+        combatContent.Visible = (tabName == "Combat")
+        visualsContent.Visible = (tabName == "Visuals")
+        miscContent.Visible = (tabName == "Misc")
+        
+        combatTab.BackgroundColor3 = (tabName == "Combat") and Color3.fromRGB(50,50,70) or Color3.fromRGB(40,40,50)
+        combatTab.TextColor3 = (tabName == "Combat") and Color3.new(1,1,1) or Color3.new(0.7,0.7,0.7)
+        
+        visualsTab.BackgroundColor3 = (tabName == "Visuals") and Color3.fromRGB(50,50,70) or Color3.fromRGB(40,40,50)
+        visualsTab.TextColor3 = (tabName == "Visuals") and Color3.new(1,1,1) or Color3.new(0.7,0.7,0.7)
+        
+        miscTab.BackgroundColor3 = (tabName == "Misc") and Color3.fromRGB(50,50,70) or Color3.fromRGB(40,40,50)
+        miscTab.TextColor3 = (tabName == "Misc") and Color3.new(1,1,1) or Color3.new(0.7,0.7,0.7)
+        
+        scrollFrame.CanvasPosition = Vector2.new(0, 0)
+    end
+
+    combatTab.MouseButton1Click:Connect(function() SwitchTab("Combat") end)
+    visualsTab.MouseButton1Click:Connect(function() SwitchTab("Visuals") end)
+    miscTab.MouseButton1Click:Connect(function() SwitchTab("Misc") end)
+
+    -- Перетаскивание
+    title.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or (IsMobile and input.UserInputType == Enum.UserInputType.Touch) then
+            Dragging = true
+            DragOffset = Vector2.new(input.Position.X - mainFrame.AbsolutePosition.X, input.Position.Y - mainFrame.AbsolutePosition.Y)
+        end
+    end)
+
+    title.InputEnded:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or (IsMobile and input.UserInputType == Enum.UserInputType.Touch) then
+            Dragging = false
+        end
+    end)
+
+    UserInputService.InputChanged:Connect(function(input)
+        if Dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+            local inputPos = input.Position
+            mainFrame.Position = UDim2.new(0, inputPos.X - DragOffset.X, 0, inputPos.Y - DragOffset.Y)
+        end
+    end)
+
+    mainFrame.Parent = ScreenGui
+    Gui = ScreenGui
+end
+
+-- Bind клавиш (только для ПК)
+UserInputService.InputBegan:Connect(function(input, gameProcessed)
+    if gameProcessed or IsMobile then return end
+    if WaitingForBind then
+        if input.UserInputType == Enum.UserInputType.Keyboard then
+            Settings.ToggleKey = input.KeyCode
+            WaitingForBind = false
+            CreateGUI()
+        end
+        return
+    end
+    
+    if input.KeyCode == Settings.ToggleKey then
+        ToggleOrbit()
+        CreateGUI()
+    end
+end)
+
+-- Автообновление цели
+RunService.Heartbeat:Connect(function()
+    if Settings.Enabled then
+        if not CurrentTarget or not IsAlive(CurrentTarget) then
+            CurrentTarget = GetTargetByDistance()
+            if CurrentTarget then 
+                if Settings.SoulsEnabled then CreateSouls() end
+            else 
+                RemoveSouls() 
+            end
+        end
+    end
+end)
+
+-- Инициализация
+CreateGUI()
+if Settings.Platform == "Mobile" or (Settings.Platform == "Auto" and IsMobile) then
+    CreateMobileGUI()
+end
+
+print("🪐 Orbital Nexus v15.5 loaded!")
+print("Platform:", Settings.Platform)
+if not IsMobile then
+    print("Press", Settings.ToggleKey.Name, "to toggle orbit")
+    print("Aimlock:", Settings.AimlockEnabled and "ON" or "OFF")
+else
+    print("Use mobile buttons to control orbit")
+end
